@@ -71,12 +71,13 @@ All deleted on revoke and session end.
 
 ### Credential protection
 
-A `PreToolUse` hook blocks side-channel credential access:
-- `git credential fill`, `git-credential-osxkeychain` — blocked
-- `security find-internet-password` / `find-generic-password` for GitHub — blocked
-- Direct `cat`/`head`/`tail` of `/tmp/gh-*` token files — blocked
+A `PreToolUse` hook denies common side-channel routes to credentials:
+- `git credential fill` (in any flag form, e.g. `git -C <dir> credential fill`) and `git-credential-*` helpers — blocked
+- `security find-internet-password` / `find-generic-password` for GitHub, and `security dump-keychain` — blocked
+- `gh` commands when no session token is active — denied, including path-qualified forms like `/opt/homebrew/bin/gh`, so Claude can't fall back on ambient `gh auth login`
+- Direct reads of `/tmp/gh-*` token files via common tools (`cat`, `head`, `xxd`, `sed`, …) — blocked
 
-Blocked commands tell Claude to ask you to mint a token instead.
+Blocked commands tell Claude to ask you to mint a token instead. These are **speed bumps against an eager Claude, not hard walls** — see [Threat model & limitations](#threat-model--limitations).
 
 ---
 
@@ -106,6 +107,24 @@ No Python venv required — JWT signing uses openssl, which ships with macOS.
 ### macOS Keychain hex note
 
 `security find-generic-password -w` returns multiline values (like PEM keys) as a **hex string**, not raw text. The scripts detect and decode this with `xxd -r -p`. This was the root cause of earlier signing failures.
+
+---
+
+## Threat model & limitations
+
+This system is designed to keep an **eager, well-meaning Claude** from quietly acquiring standing GitHub access — not to stop a **determined adversary**. Be clear-eyed about what it does and doesn't do:
+
+**What it gives you**
+- No ambient standing access: Claude has no GitHub credentials until you activate an app, and tokens are short-lived (1-hour install token, 9-minute signing JWT) and revoked at session end.
+- The private key never leaves the Keychain in plaintext on disk — it's signed in-memory via `openssl`.
+- The deny rules close the *obvious* side channels an eager agent reaches for first (git credential helpers, Keychain lookups, reading the token file, ambient `gh`).
+
+**What it does not do**
+- **The deny rules are speed bumps, not walls.** They are regex matchers over command strings. A determined agent (or a determined human) can evade them — reading the token file with a tool not on the list, assigning `gh` to a shell variable, decoding the key through a language runtime, etc. The agent runs *as you*, so anything you can ultimately read, it can too. The real backstop is **short token lifetime + revocation**, not the regexes.
+- **It does not harden against other local users.** Session token files live in `/tmp`. On a shared/multi-user machine, hardening against another local user racing or symlink-baiting those files is explicitly out of scope — this assumes a single-user developer machine.
+- **It does not fail closed on hook crashes.** If a hook errors before emitting its decision, Claude Code treats it as non-blocking and the command proceeds. Failing closed globally would risk bricking *all* Bash commands on any hook bug, which is a worse trade for a single-user tool.
+
+If your threat model includes a deliberately adversarial agent or a hostile multi-user host, this is not the right tool on its own.
 
 ---
 

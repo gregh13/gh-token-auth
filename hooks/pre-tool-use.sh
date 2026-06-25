@@ -39,8 +39,13 @@ SESSION_ID=$(printf '%s' "$INPUT" | jq -r '.session_id // ""')
 
 DENY_REASON=""
 
-# git credential fill and git-credential-osxkeychain
-if printf '%s' "$COMMAND" | grep -qE '(git[[:space:]]+credential|git-credential-osxkeychain)'; then
+# git credential helpers. Match the leak path regardless of git flags:
+#   - `credential fill` catches `git credential fill`, `git -C <dir> credential fill`,
+#     `git -c credential.helper=... credential fill`, etc. (`fill` is the read op;
+#     approve/reject don't leak, so targeting `fill` avoids false positives on
+#     legitimate commands that merely contain the word "credential")
+#   - `git-credential-<helper>` catches direct helper calls (osxkeychain, libsecret, …)
+if printf '%s' "$COMMAND" | grep -qE '(credential[[:space:]]+fill|git-credential-)'; then
   DENY_REASON="Direct access to the git credential store is not permitted. Ask the user to mint a GitHub token for this session."
 fi
 
@@ -56,10 +61,15 @@ if [ -z "$DENY_REASON" ] && printf '%s' "$COMMAND" | grep -qE 'find-generic-pass
   DENY_REASON="Direct Keychain access for GitHub credentials is not permitted. Ask the user to mint a GitHub token for this session."
 fi
 
+# security dump-keychain dumps every entry at once, sidestepping the find-* matchers
+if [ -z "$DENY_REASON" ] && printf '%s' "$COMMAND" | grep -qE 'dump-keychain'; then
+  DENY_REASON="Dumping the Keychain is not permitted. Ask the user to mint a GitHub token for this session."
+fi
+
 # Direct reads of our token files in /tmp/gh-*
 # Allow only if it's the session's own authorized token file being sourced
 # (the full source command is constructed by Claude based on additionalContext)
-if [ -z "$DENY_REASON" ] && printf '%s' "$COMMAND" | grep -qE '(cat|head|tail|less|more|strings)[[:space:]]+/tmp/gh-'; then
+if [ -z "$DENY_REASON" ] && printf '%s' "$COMMAND" | grep -qE '(cat|head|tail|less|more|strings|xxd|od|hexdump|nl|sed|awk|cut|grep|rev|base64)[[:space:]]+/tmp/gh-'; then
   DENY_REASON="Direct reading of session token files is not permitted. GitHub tokens are injected automatically before gh commands."
 fi
 
@@ -103,9 +113,13 @@ fi
 
 HELPERS="$HOME/.claude/helpers"
 
-# Detect gh CLI invocation — match 'gh ' at start or after whitespace/semicolon/&&
-# Exclude path-qualified calls like /usr/local/bin/gh which we can't scope
-if ! printf '%s' "$COMMAND" | grep -qE '(^|[[:space:];|&])gh[[:space:]]'; then
+# Detect gh CLI invocation — match 'gh ' at start, after whitespace/;/|/&, or
+# after a path separator so path-qualified calls (/opt/homebrew/bin/gh) are
+# caught too. Sourcing the token sets GH_TOKEN in the environment, so injection
+# works regardless of how gh is invoked — and the no-token branch below can
+# therefore DENY these forms instead of letting them through ungated.
+# (Indirect forms like `x=gh; $x ...` remain a documented speed-bump limitation.)
+if ! printf '%s' "$COMMAND" | grep -qE '(^|[[:space:];|&/])gh[[:space:]]'; then
   exit 0
 fi
 

@@ -72,10 +72,11 @@ INSTALLATION_ID=$(decode_keychain "$INSTALLATION_ID")
 
 # ── Build JWT ────────────────────────────────────────────────────────────────
 NOW=$(date +%s)
-EXPIRY=$((NOW + 540))   # 9 minutes; GitHub max is 10
+IAT=$((NOW - 60))      # 60s in the past to tolerate clock skew (GitHub's recommendation)
+EXPIRY=$((NOW + 540))  # ≤10 min after iat (GitHub's max); span here is 600s
 
 HEADER=$(printf '{"alg":"RS256","typ":"JWT"}' | base64 | tr -d '=\n' | tr '+/' '-_')
-PAYLOAD=$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' "$NOW" "$EXPIRY" "$GITHUB_APP_ID" \
+PAYLOAD=$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' "$IAT" "$EXPIRY" "$GITHUB_APP_ID" \
   | base64 | tr -d '=\n' | tr '+/' '-_')
 
 # Sign with openssl via process substitution — key stays in memory, never on disk
