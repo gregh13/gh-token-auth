@@ -114,12 +114,18 @@ while IFS=: read -r APP_ALIAS _; do
     fi
 
     if [ "$NEED_MINT" -eq 1 ]; then
-      MINT_OUTPUT=$("$HELPERS/mint-token.sh" "$APP_ALIAS" 2>/tmp/gh-${APP_ALIAS}-mint-error) || {
-        ERROR=$(cat /tmp/gh-${APP_ALIAS}-mint-error 2>/dev/null || echo "unknown error")
-        jq -cn --arg err "$(printf '%s' "$ERROR" | head -1)" \
+      # Capture stderr in a private, auto-named temp file (mode 600, unpredictable
+      # name in $TMPDIR) rather than a fixed predictable /tmp path. Cleaned up on
+      # both paths so nothing is left behind to leak or collide across sessions.
+      MINT_ERR=$(mktemp "${TMPDIR:-/tmp}/gh-mint-err.XXXXXX")
+      MINT_OUTPUT=$("$HELPERS/mint-token.sh" "$APP_ALIAS" 2>"$MINT_ERR") || {
+        ERROR=$(head -1 "$MINT_ERR" 2>/dev/null || echo "unknown error")
+        rm -f "$MINT_ERR"
+        jq -cn --arg err "$ERROR" \
           '{"decision":"block","reason":"Token minting failed.","hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":("GitHub token minting failed: " + $err + ". Check keychain entries (run keychain-setup.sh).")}}'
         exit 0
       }
+      rm -f "$MINT_ERR"
       TOKEN=$(printf '%s' "$MINT_OUTPUT" | head -1)
       EXPIRES_AT=$(printf '%s' "$MINT_OUTPUT" | tail -1)
       printf '# EXPIRES: %s\nexport GH_TOKEN=%s\n' "$EXPIRES_AT" "$TOKEN" > "$TOKEN_FILE"
@@ -148,12 +154,15 @@ while IFS=: read -r APP_ALIAS _; do
       CLEAR_POINTER="$POINTER_FILE"
     fi
 
-    "$HELPERS/revoke-token.sh" "$TOKEN_FILE" "$CLEAR_POINTER" 2>/tmp/gh-${APP_ALIAS}-revoke-error || {
-      ERROR=$(cat /tmp/gh-${APP_ALIAS}-revoke-error 2>/dev/null || echo "unknown error")
-      jq -cn --arg err "$(printf '%s' "$ERROR" | head -1)" \
+    REVOKE_ERR=$(mktemp "${TMPDIR:-/tmp}/gh-revoke-err.XXXXXX")
+    "$HELPERS/revoke-token.sh" "$TOKEN_FILE" "$CLEAR_POINTER" 2>"$REVOKE_ERR" || {
+      ERROR=$(head -1 "$REVOKE_ERR" 2>/dev/null || echo "unknown error")
+      rm -f "$REVOKE_ERR"
+      jq -cn --arg err "$ERROR" \
         '{"decision":"block","reason":"Revocation issue.","hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":("GitHub token revocation encountered an issue: " + $err)}}'
       exit 0
     }
+    rm -f "$REVOKE_ERR"
 
     jq -cn --arg app "$APP_ALIAS" \
       '{"decision":"block","reason":("Token revoked for " + $app + "."),"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":("The GitHub token for app \"" + $app + "\" has been revoked.")}}'
